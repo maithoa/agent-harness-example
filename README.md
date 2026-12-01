@@ -15,7 +15,7 @@ during a run. Reopening the browser after a disconnect allows a new run once
 the current run finishes.
 
 The configured model receives filenames and sanitized previews. Reads of
-`.env` and `.key` files are blocked. The app scans other files for common
+`.env`, `.key`, and `.pem` files are blocked. The app scans other files for common
 API key formats and credential assignments, flags matches, and redacts them
 before returning a preview. Detection is pattern-based and can miss unrecognized
 formats. With OpenAI configured, filenames and sanitized previews are sent to

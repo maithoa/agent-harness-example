@@ -37,7 +37,7 @@ test('protected names are blocked, matching keys are redacted, and scans cover t
   const root = await mkdtemp(join(tmpdir(), 'organizer-unit-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const tools = fileOperations(root);
-  for (const path of ['.env', '.env (1)', 'private.KEY']) {
+  for (const path of ['.env', '.env (1)', 'private.KEY', 'private.PEM', 'private (1).pem']) {
     await writeFile(join(root, path), 'private content');
     assert.deepEqual(await tools.read_file({ path }), { confidential: true, error: 'Reading this filename is blocked.' });
   }

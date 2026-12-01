@@ -12,7 +12,7 @@ const keyPatterns = [
 export function blocksRead(path) {
   const name = basename(path).toLowerCase();
   // Flattening adds numeric suffixes when more than one .env has the same name.
-  return /^\.env(?: \(\d+\))?$/.test(name) || name.endsWith('.key');
+  return /^\.env(?: \(\d+\))?$/.test(name) || /\.(?:key|pem)$/.test(name);
 }
 
 export async function inspectFile(path, includePreview = false) {

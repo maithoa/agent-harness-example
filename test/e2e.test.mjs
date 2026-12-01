@@ -18,6 +18,7 @@ test('web request flattens first, streams native agent calls and sorts leftovers
   await writeFile(join(root, 'secret.txt'), `Key: ${apiKey}`);
   await writeFile(join(root, '.env'), 'BLOCKED_PRIVATE_CONTENT');
   await writeFile(join(root, 'private.key'), 'BLOCKED_KEY_CONTENT');
+  await writeFile(join(root, 'certificate.pem'), 'BLOCKED_PEM_CONTENT');
 
   const steps = [
     ['list_directory', { path: '.' }],
@@ -26,6 +27,7 @@ test('web request flattens first, streams native agent calls and sorts leftovers
     ['move_file', { path: 'note.txt', directory: 'Notes' }],
     ['read_file', { path: 'secret.txt' }],
     ['read_file', { path: '.env' }],
+    ['read_file', { path: 'certificate.pem' }],
     ['move_file', { path: 'secret.txt', directory: 'Notes' }],
   ];
   let turn = 0;
@@ -97,17 +99,17 @@ test('web request flattens first, streams native agent calls and sorts leftovers
       }
     }
   }
-  assert.deepEqual(flattened, { files: ['.env', 'image.png', 'note.txt', 'private.key', 'secret.txt'], directories: [] });
-  assert.deepEqual(events.filter(event => event.type === 'approval').map(event => event.args.path), ['secret.txt', '.env', 'private.key']);
+  assert.deepEqual(flattened, { files: ['.env', 'certificate.pem', 'image.png', 'note.txt', 'private.key', 'secret.txt'], directories: [] });
+  assert.deepEqual(events.filter(event => event.type === 'approval').map(event => event.args.path), ['secret.txt', '.env', 'certificate.pem', 'private.key']);
   assert.deepEqual(events.filter(event => event.type === 'tool').map(event => event.name), [
-    ...steps.map(([name]) => `files__${name}`), 'move_file', 'create_directory', 'move_file', 'move_file',
+    ...steps.map(([name]) => `files__${name}`), 'move_file', 'move_file', 'create_directory', 'move_file', 'move_file',
   ], JSON.stringify(events));
-  assert.match(events.at(-1).message, /Organised 4 files.*completed.*Left 1 file/);
+  assert.match(events.at(-1).message, /Organised 5 files.*completed.*Left 1 file/);
   assert.match(requests.join('\n'), /REDACTED/);
   assert.match(requests.join('\n'), /Reading this filename is blocked/);
-  assert.ok(!requests.some(request => [apiKey, 'BLOCKED_PRIVATE_CONTENT', 'BLOCKED_KEY_CONTENT'].some(secret => request.includes(secret))));
+  assert.ok(!requests.some(request => [apiKey, 'BLOCKED_PRIVATE_CONTENT', 'BLOCKED_KEY_CONTENT', 'BLOCKED_PEM_CONTENT'].some(secret => request.includes(secret))));
   assert.deepEqual(await inventory(root), {
-    files: ['.env', 'Confidential/private.key', 'Confidential/secret.txt', 'Notes/note.txt', 'PNG Files/image.png'],
+    files: ['.env', 'Confidential/certificate.pem', 'Confidential/private.key', 'Confidential/secret.txt', 'Notes/note.txt', 'PNG Files/image.png'],
     directories: ['Confidential', 'Notes', 'PNG Files'],
   });
   assert.equal(await readFile(join(root, 'Confidential/secret.txt'), 'utf8'), `Key: ${apiKey}`);
