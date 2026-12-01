@@ -25,10 +25,31 @@ test('tools enforce directory scope and preserve contents of nonempty directorie
   await tools.create_directory({ path: 'Notes' });
   await assert.rejects(tools.move_file({ path: 'note.txt', directory: '.' }));
   await assert.rejects(tools.read_file({ path: '../note.txt' }));
-  assert.deepEqual(await tools.read_file({ path: 'note.txt' }), { preview: 'sample' });
+  assert.deepEqual(await tools.read_file({ path: 'note.txt' }), { confidential: false, preview: 'sample' });
   await tools.move_file({ path: 'note.txt', directory: 'Notes' });
   await assert.rejects(tools.remove_directory({ path: 'Notes' }), { code: 'ENOTEMPTY' });
   await symlink('Notes', join(root, 'alias'), 'dir');
   await assert.rejects(tools.list_directory({ path: 'alias' }));
   await assert.rejects(inventory(root), /Unsupported entry/);
+});
+
+test('protected names are blocked, matching keys are redacted, and scans cover the entire file', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'organizer-unit-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const tools = fileOperations(root);
+  for (const path of ['.env', '.env (1)', 'private.KEY']) {
+    await writeFile(join(root, path), 'private content');
+    assert.deepEqual(await tools.read_file({ path }), { confidential: true, error: 'Reading this filename is blocked.' });
+  }
+  const token = 'ghp_' + 'a'.repeat(36);
+  await writeFile(join(root, 'config.txt'), `api_key="fixture-value"\n${token}\nAuthorization: Bearer abc.xyz`);
+  assert.deepEqual(await tools.read_file({ path: 'config.txt' }), {
+    confidential: true,
+    preview: 'api_key=[REDACTED]\n[REDACTED]\nAuthorization: Bearer [REDACTED]',
+  });
+  await writeFile(join(root, 'late.txt'), 'a'.repeat(5000) + '\n' + token);
+  const result = await tools.read_file({ path: 'late.txt' });
+  assert.equal(result.confidential, true);
+  assert.equal(result.preview.length, 4096);
+  assert.ok(!result.preview.includes(token));
 });

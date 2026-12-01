@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,18 +14,28 @@ test('web request flattens first, streams native agent calls and sorts leftovers
   await mkdir(join(root, 'old/deep'), { recursive: true });
   await writeFile(join(root, 'old/deep/note.txt'), 'Meeting notes');
   await writeFile(join(root, 'image.png'), Buffer.from([0]));
+  const apiKey = 'ghp_' + 'a'.repeat(36);
+  await writeFile(join(root, 'secret.txt'), `Key: ${apiKey}`);
+  await writeFile(join(root, '.env'), 'BLOCKED_PRIVATE_CONTENT');
+  await writeFile(join(root, 'private.key'), 'BLOCKED_KEY_CONTENT');
 
   const steps = [
     ['list_directory', { path: '.' }],
     ['read_file', { path: 'note.txt' }],
     ['create_directory', { path: 'Notes' }],
     ['move_file', { path: 'note.txt', directory: 'Notes' }],
+    ['read_file', { path: 'secret.txt' }],
+    ['read_file', { path: '.env' }],
+    ['move_file', { path: 'secret.txt', directory: 'Notes' }],
   ];
   let turn = 0;
   let flattened;
+  const requests = [];
   const model = createServer(async (req, res) => {
     try {
-      for await (const _chunk of req) { /* Consume request before replying. */ }
+      let payload = '';
+      for await (const chunk of req) payload += chunk;
+      requests.push(payload);
       if (turn === 0) flattened = await inventory(root);
       const step = steps[turn++];
       const delta = step ? { tool_calls: [{
@@ -62,19 +72,43 @@ test('web request flattens first, streams native agent calls and sorts leftovers
   const html = await (await fetch(base)).text();
   assert.match(html, /value="Downloads\/"/);
   assert.match(html, /<button>Organise<\/button>/);
-  const response = await fetch(base + '/organise', {
+  assert.match(html, /Approve move/);
+  const post = (path, body) => fetch(base + path, {
     method: 'POST',
     headers: { Origin: base, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ directory: root }),
+    body: JSON.stringify(body),
   });
+  const response = await post('/organise', { directory: root });
   assert.equal(response.status, 200);
-  const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(flattened, { files: ['image.png', 'note.txt'], directories: [] });
+  const events = [];
+  let buffer = '';
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    buffer += chunk;
+    const lines = buffer.split('\n');
+    buffer = lines.pop();
+    for (const line of lines) {
+      const event = JSON.parse(line);
+      events.push(event);
+      if (event.type === 'approval') {
+        assert.equal(event.args.directory, 'Confidential');
+        assert.ok((await inventory(root)).files.includes(event.args.path));
+        const reply = await post('/approval', { id: event.id, allowed: event.args.path !== '.env' });
+        assert.equal(reply.status, 204);
+      }
+    }
+  }
+  assert.deepEqual(flattened, { files: ['.env', 'image.png', 'note.txt', 'private.key', 'secret.txt'], directories: [] });
+  assert.deepEqual(events.filter(event => event.type === 'approval').map(event => event.args.path), ['secret.txt', '.env', 'private.key']);
   assert.deepEqual(events.filter(event => event.type === 'tool').map(event => event.name), [
-    ...steps.map(([name]) => `files__${name}`), 'create_directory', 'move_file',
+    ...steps.map(([name]) => `files__${name}`), 'move_file', 'create_directory', 'move_file', 'move_file',
   ], JSON.stringify(events));
-  assert.match(events.at(-1).message, /Organised 2 files.*completed/);
+  assert.match(events.at(-1).message, /Organised 4 files.*completed.*Left 1 file/);
+  assert.match(requests.join('\n'), /REDACTED/);
+  assert.match(requests.join('\n'), /Reading this filename is blocked/);
+  assert.ok(!requests.some(request => [apiKey, 'BLOCKED_PRIVATE_CONTENT', 'BLOCKED_KEY_CONTENT'].some(secret => request.includes(secret))));
   assert.deepEqual(await inventory(root), {
-    files: ['Notes/note.txt', 'PNG Files/image.png'], directories: ['Notes', 'PNG Files'],
+    files: ['.env', 'Confidential/private.key', 'Confidential/secret.txt', 'Notes/note.txt', 'PNG Files/image.png'],
+    directories: ['Confidential', 'Notes', 'PNG Files'],
   });
+  assert.equal(await readFile(join(root, 'Confidential/secret.txt'), 'utf8'), `Key: ${apiKey}`);
 });
