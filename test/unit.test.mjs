@@ -66,3 +66,16 @@ test('protected names are blocked, matching keys are redacted, and scans cover t
   assert.equal(result.preview.length, 4096);
   assert.ok(!result.preview.includes(token));
 });
+
+test('cancellation before a confidential move leaves the source in place', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'organizer-unit-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'private.pem'), 'fixture');
+  const controller = new AbortController();
+  const tools = fileOperations(root, async () => {
+    controller.abort();
+    return true;
+  }, controller.signal);
+  await assert.rejects(tools.move_file({ path: 'private.pem', directory: 'Confidential' }), { name: 'AbortError' });
+  assert.deepEqual(await inventory(root), { files: ['private.pem'], directories: [] });
+});

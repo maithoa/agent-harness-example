@@ -17,13 +17,13 @@ const descriptions = {
   ask_preference: 'Ask a multiple-choice preference question before sorting. Use "grouping" for topic versus type, or "mixed" for files that fit several folders.',
 };
 
-async function organise(root, emit, approve, askPreference) {
+async function organise(root, emit, approve, askPreference, signal) {
   const model = process.env.MODEL_ID;
   const localEndpoint = process.env.MODEL_BASE_URL;
   if (!model || (!localEndpoint && !process.env.OPENAI_API_KEY)) {
     throw new Error('Set MODEL_ID and OPENAI_API_KEY, or MODEL_ID and MODEL_BASE_URL.');
   }
-  const initial = await inventory(root);
+  const initial = await inventory(root, '', signal);
   if (!initial.files.length && !initial.directories.length) return 'The directory is empty.';
   const preferences = await loadPreferences(preferenceFile);
   const canAsk = Object.keys(preferences).length === 0;
@@ -31,13 +31,16 @@ async function organise(root, emit, approve, askPreference) {
   let moving = false;
   const stateDir = await mkdtemp(join(tmpdir(), 'openworker-organizer-'));
   let harness;
+  // Serialize callbacks so parallel model calls cannot race on the same file.
+  let tail = Promise.resolve();
   try {
+    signal.throwIfAborted();
     harness = await Harness.start({ stateDir, sandbox: 'off' });
     await harness.setModelProvider(localEndpoint
       ? { name: 'Local', api: 'chat-completions', baseUrl: localEndpoint }
       : { name: 'OpenAI', api: 'responses', baseUrl: 'https://api.openai.com/v1',
           credentials: { apiKeyEnv: 'OPENAI_API_KEY', storage: 'memory' } });
-    const operations = fileOperations(root, approve);
+    const operations = fileOperations(root, approve, signal);
     const callbacks = {
       ...operations,
       move_file: args => {
@@ -59,8 +62,6 @@ async function organise(root, emit, approve, askPreference) {
         },
       }),
     };
-    // Serialize callbacks so parallel model calls cannot race on the same file.
-    let tail = Promise.resolve();
     const tools = Object.fromEntries(Object.entries(callbacks).map(([name, execute]) => {
       const fields = name === 'move_file' ? ['path', 'directory'] : name === 'ask_preference' ? ['question'] : ['path'];
       return [name, {
@@ -73,6 +74,7 @@ async function organise(root, emit, approve, askPreference) {
         },
         execute: (args, context) => {
           const task = tail.then(async () => {
+            signal.throwIfAborted();
             context.signal.throwIfAborted();
             if (context.workspace !== root) throw new Error('Unexpected tool workspace.');
             return execute(args);
@@ -95,14 +97,17 @@ async function organise(root, emit, approve, askPreference) {
       builtinTools: { askUser: false, readHistory: false },
     });
     await agent.ready();
+    signal.throwIfAborted();
     const session = await agent.newSession({ workspace: root, scratch: false });
     emit({ type: 'status', message: 'Flattening files and removing empty directories…' });
-    await flatten(root, initial);
+    await flatten(root, initial, signal);
+    signal.throwIfAborted();
     if (!initial.files.length) return 'Removed empty subdirectories.';
     emit({ type: 'status', message: 'Organising files…' });
     let status;
     try {
       const run = await session.send('Organise every file in the selected directory.', {
+        signal,
         instructionAddendum: canAsk
           ? `Inspect the files before moving them. If more than one categorization is reasonable and the answer would change the result, call ask_preference before moving any file. Ask grouping for a topic-versus-type decision and mixed only when files genuinely fit several folders. Ask each at most once. Apply the tool response. For decisions you do not ask about, use these defaults: ${preferenceInstructions(preferences)}`
           : `Apply the user's saved preferences and use sensible defaults for other ambiguities without asking organizing questions. ${preferenceInstructions(preferences)}`,
@@ -115,14 +120,16 @@ async function organise(root, emit, approve, askPreference) {
       }
       status = (await run.result()).status;
     } catch (error) {
-      emit({ type: 'status', message: `Agent error: ${error.message}` });
       await session.cancel();
+      signal.throwIfAborted();
+      emit({ type: 'status', message: `Agent error: ${error.message}` });
     }
     await tail;
+    signal.throwIfAborted();
     let remaining = 0;
     let skipped = 0;
-    for (const path of (await inventory(root)).files.filter(path => dirname(path) === '.')) {
-      if ((await inspectFile(join(root, path))).confidential) {
+    for (const path of (await inventory(root, '', signal)).files.filter(path => dirname(path) === '.')) {
+      if ((await inspectFile(join(root, path), false, signal)).confidential) {
         const args = { path, directory: 'Confidential' };
         emit({ type: 'tool', name: 'move_file', args });
         if ((await operations.move_file(args)).denied) skipped++;
@@ -153,6 +160,7 @@ async function organise(root, emit, approve, askPreference) {
     return skipped ? `${summary} Left ${skipped} files in the selected directory without approval.` : summary;
   } finally {
     try {
+      await tail;
       await harness?.shutdown();
     } finally {
       await rm(stateDir, { recursive: true, force: true });
@@ -166,7 +174,7 @@ const configuredState = process.env.ORGANIZER_STATE_DIR ?? join(homedir(), '.loc
 await mkdir(configuredState, { recursive: true, mode: 0o700 });
 const preferenceDirectory = await realpath(configuredState);
 const preferenceFile = join(preferenceDirectory, 'preferences.json');
-let busy = false;
+let activeRun;
 const pendingChoices = new Map();
 async function readJson(req) {
   let body = '';
@@ -200,8 +208,12 @@ const server = createServer(async (req, res) => {
       return res.writeHead(400).end();
     }
   }
-  if (busy) return res.writeHead(409).end('An organisation run is already in progress.');
-  busy = true;
+  const controller = new AbortController();
+  const { signal } = controller;
+  res.once('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+  let finished;
   try {
     const { directory } = await readJson(req);
     if (typeof directory !== 'string' || !directory.trim()) throw new Error('Enter a directory.');
@@ -209,36 +221,58 @@ const server = createServer(async (req, res) => {
     if (root === preferenceDirectory || preferenceDirectory.startsWith(root + sep)) {
       throw new Error('Choose a directory that does not contain the organiser’s preference storage.');
     }
-    res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.flushHeaders();
+    const startStream = () => {
+      if (res.headersSent) return;
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.flushHeaders();
+    };
     const emit = event => { if (!res.destroyed) res.write(JSON.stringify(event) + '\n'); };
+    while (activeRun?.signal.aborted) {
+      startStream();
+      emit({ type: 'status', message: 'Stopping the disconnected run before restarting…' });
+      await activeRun.done;
+      signal.throwIfAborted();
+    }
+    if (activeRun) {
+      if (!res.headersSent) res.writeHead(409, { 'Content-Type': 'application/x-ndjson; charset=utf-8' });
+      emit({ type: 'error', message: 'An organising run is still connected. Try again when it finishes.' });
+      return;
+    }
+    signal.throwIfAborted();
+    const { promise: done, resolve } = Promise.withResolvers();
+    activeRun = { signal, done };
+    finished = () => {
+      activeRun = undefined;
+      resolve();
+    };
+    startStream();
     const requestChoice = (type, details, values, fallback) => new Promise(resolve => {
-      if (res.destroyed) return resolve(fallback);
+      if (signal.aborted) return resolve(fallback);
       const id = randomUUID();
       const disconnect = () => complete(fallback);
       const complete = value => {
         clearTimeout(timer);
         pendingChoices.delete(id);
-        res.off('close', disconnect);
+        signal.removeEventListener('abort', disconnect);
         emit({ type: `${type}_resolved`, id, ...(type === 'approval' ? { allowed: value } : { answer: value }) });
         resolve(value);
       };
       const timer = setTimeout(disconnect, 120_000);
-      res.once('close', disconnect);
+      signal.addEventListener('abort', disconnect, { once: true });
       pendingChoices.set(id, { type, values, complete });
       emit({ type, id, ...details });
     });
     const approve = args => requestChoice('approval', { args }, [true, false], false);
     const askPreference = details => requestChoice('preference', details, details.choices.map(({ value }) => value), null);
     emit({ type: 'status', message: `Opening ${root}…` });
-    emit({ type: 'done', message: await organise(root, emit, approve, askPreference) });
+    emit({ type: 'done', message: await organise(root, emit, approve, askPreference, signal) });
   } catch (error) {
     if (!res.destroyed) {
       if (!res.headersSent) res.writeHead(400, { 'Content-Type': 'application/x-ndjson; charset=utf-8' });
       res.write(JSON.stringify({ type: 'error', message: error.message }) + '\n');
     }
   } finally {
-    busy = false;
+    finished?.();
     res.end();
   }
 });

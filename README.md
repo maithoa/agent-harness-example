@@ -11,8 +11,9 @@ directories, flattens the tree, and streams the model's categorisation tool
 calls. Leftover root files go into extension-based folders. Duplicate names
 receive numeric suffixes. The move implementation requires hard-link support
 and a single filesystem. Keep other writers out of the selected directory
-during a run. Reopening the browser after a disconnect allows a new run once
-the current run finishes.
+during a run. Closing the tab cancels its run. Reopen the app and click
+**Organise** to restart from the directory's current contents. A restart waits
+for any in-flight file operation to finish. Completed moves stay on disk.
 
 The configured model receives filenames and sanitized previews. Reads of
 `.env`, `.key`, and `.pem` files are blocked. The app scans other files for common

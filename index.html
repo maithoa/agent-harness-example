@@ -51,6 +51,12 @@
     const list = document.querySelector('ol');
     const approvals = document.querySelector('#approvals');
     const cards = new Map();
+    const directoryInput = form.elements.directory;
+    let activeRequest;
+    try {
+      directoryInput.value = localStorage.getItem('organiser-directory') ?? directoryInput.value;
+    } catch { /* The browser may disable local storage. */ }
+    window.addEventListener('pagehide', () => activeRequest?.abort());
 
     function showChoice({ id, type, args, prompt: question, choices }) {
       const card = document.createElement('div');
@@ -95,12 +101,17 @@
       approvals.replaceChildren();
       cards.clear();
       status.textContent = 'Starting…';
+      activeRequest = new AbortController();
       try {
-        const directory = form.elements.directory.value;
+        const directory = directoryInput.value;
+        try {
+          localStorage.setItem('organiser-directory', directory);
+        } catch { /* The browser may disable local storage. */ }
         const response = await fetch('/organise', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ directory }),
+          signal: activeRequest.signal,
         });
         if (!response.headers.get('Content-Type')?.includes('application/x-ndjson')) {
           throw new Error(await response.text() || 'The server rejected the request.');
@@ -135,8 +146,11 @@
         }
         if (!finished) throw new Error('Connection closed before the result arrived.');
       } catch (error) {
-        status.textContent = error.message;
+        status.textContent = activeRequest.signal.aborted
+          ? 'The run stopped. Click Organise to start again.'
+          : error.message;
       } finally {
+        activeRequest = undefined;
         for (const { controls } of cards.values()) controls.remove();
         cards.clear();
         button.disabled = false;
