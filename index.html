@@ -52,25 +52,29 @@
     const approvals = document.querySelector('#approvals');
     const cards = new Map();
 
-    function showApproval({ id, args }) {
+    function showChoice({ id, type, args, prompt: question, choices }) {
       const card = document.createElement('div');
       card.className = 'approval';
       const prompt = document.createElement('p');
-      prompt.textContent = `Allow moving “${args.path}” into ${args.directory}/?`;
+      const approval = type === 'approval';
+      prompt.textContent = approval ? `Allow moving “${args.path}” into ${args.directory}/?` : question;
+      const options = approval
+        ? [{ label: 'Approve move', value: true }, { label: 'Leave in place', value: false }]
+        : choices;
       const controls = document.createElement('div');
       controls.className = 'controls';
-      for (const [label, allowed] of [['Approve move', true], ['Leave in place', false]]) {
+      for (const { label, value } of options) {
         const choice = document.createElement('button');
         choice.textContent = label;
         choice.addEventListener('click', async () => {
           for (const button of controls.children) button.disabled = true;
           try {
-            const response = await fetch('/approval', {
+            const response = await fetch('/' + type, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id, allowed }),
+              body: JSON.stringify({ id, [approval ? 'allowed' : 'answer']: value }),
             });
-            if (!response.ok) throw new Error('The approval is no longer available.');
+            if (!response.ok) throw new Error('This choice is no longer available.');
           } catch (error) {
             status.textContent = error.message;
             for (const button of controls.children) button.disabled = false;
@@ -80,7 +84,7 @@
       }
       card.append(prompt, controls);
       approvals.append(card);
-      cards.set(id, { prompt, controls });
+      cards.set(id, { prompt, controls, options });
     }
 
     form.addEventListener('submit', async event => {
@@ -113,11 +117,14 @@
               const item = document.createElement('li');
               item.textContent = [entry.name, entry.args && JSON.stringify(entry.args)].filter(Boolean).join(' ');
               list.append(item);
-            } else if (entry.type === 'approval') {
-              showApproval(entry);
-            } else if (entry.type === 'approval_resolved') {
-              const { prompt, controls } = cards.get(entry.id);
-              prompt.append(entry.allowed ? ' Approved.' : ' Left in place.');
+            } else if (['approval', 'preference'].includes(entry.type)) {
+              showChoice(entry);
+            } else if (['approval_resolved', 'preference_resolved'].includes(entry.type)) {
+              const { prompt, controls, options } = cards.get(entry.id);
+              const result = entry.type === 'approval_resolved'
+                ? (entry.allowed ? ' Approved.' : ' Left in place.')
+                : ' ' + (options.find(option => option.value === entry.answer)?.label ?? 'Using the default.');
+              prompt.append(result);
               controls.remove();
               cards.delete(entry.id);
             } else {

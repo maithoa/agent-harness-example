@@ -4,6 +4,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileOperations, flatten, inventory } from '../files.mjs';
+import { loadPreferences, preferenceInstructions, savePreferences } from '../preferences.mjs';
+
+test('preference memory persists recognized choices and supplies defaults for missing answers', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'organizer-unit-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, 'preferences.json');
+  assert.deepEqual(await loadPreferences(file), {});
+  await savePreferences(file, { grouping: 'type', mixed: 'invalid' });
+  const preferences = await loadPreferences(file);
+  assert.deepEqual(preferences, { grouping: 'type' });
+  assert.match(preferenceInstructions(preferences), /file types together/);
+  assert.match(preferenceInstructions(preferences), /closest existing folder/);
+});
 
 test('flatten preserves duplicate files and removes empty directories bottom-up', async t => {
   const root = await mkdtemp(join(tmpdir(), 'organizer-unit-'));

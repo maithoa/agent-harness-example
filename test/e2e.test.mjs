@@ -8,9 +8,10 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { inventory } from '../files.mjs';
 
-test('web request flattens first, streams native agent calls and sorts leftovers', { timeout: 30000 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'organizer-e2e-'));
-  t.after(() => rm(root, { force: true, recursive: true }));
+test('web run remembers preference answers across restarts and still gates confidential moves', { timeout: 30000 }, async t => {
+  const fixture = await mkdtemp(join(tmpdir(), 'organizer-e2e-'));
+  t.after(() => rm(fixture, { force: true, recursive: true }));
+  const root = join(fixture, 'files');
   await mkdir(join(root, 'old/deep'), { recursive: true });
   await writeFile(join(root, 'old/deep/note.txt'), 'Meeting notes');
   await writeFile(join(root, 'image.png'), Buffer.from([0]));
@@ -23,6 +24,8 @@ test('web request flattens first, streams native agent calls and sorts leftovers
   const steps = [
     ['list_directory', { path: '.' }],
     ['read_file', { path: 'note.txt' }],
+    ['ask_preference', { question: 'grouping' }],
+    ['ask_preference', { question: 'mixed' }],
     ['create_directory', { path: 'Notes' }],
     ['move_file', { path: 'note.txt', directory: 'Notes' }],
     ['read_file', { path: 'secret.txt' }],
@@ -59,18 +62,28 @@ test('web request flattens first, streams native agent calls and sorts leftovers
   model.listen(0, '127.0.0.1');
   t.after(() => new Promise(resolve => model.close(resolve)));
   await once(model, 'listening');
-  const app = spawn(process.execPath, ['server.mjs'], {
-    env: { ...process.env, PORT: '0', MODEL_ID: 'fixture', MODEL_BASE_URL: `http://127.0.0.1:${model.address().port}/v1` },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  t.after(async () => {
-    if (app.exitCode === null && app.signalCode === null) {
-      app.kill();
-      await once(app, 'exit');
-    }
-  });
-  const [address] = await once(app.stdout, 'data');
-  const base = address.toString().trim();
+  async function startApp() {
+    const app = spawn(process.execPath, ['server.mjs'], {
+      env: {
+        ...process.env,
+        PORT: '0',
+        MODEL_ID: 'fixture',
+        MODEL_BASE_URL: `http://127.0.0.1:${model.address().port}/v1`,
+        ORGANIZER_STATE_DIR: join(fixture, 'state'),
+      },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const stop = async () => {
+      if (app.exitCode === null && app.signalCode === null) {
+        app.kill();
+        await once(app, 'exit');
+      }
+    };
+    t.after(stop);
+    const [address] = await once(app.stdout, 'data');
+    return { base: address.toString().trim(), stop };
+  }
+  const { base, stop } = await startApp();
   const html = await (await fetch(base)).text();
   assert.match(html, /value="Downloads\/"/);
   assert.match(html, /<button>Organise<\/button>/);
@@ -91,6 +104,11 @@ test('web request flattens first, streams native agent calls and sorts leftovers
     for (const line of lines) {
       const event = JSON.parse(line);
       events.push(event);
+      if (event.type === 'preference') {
+        const answer = event.choices.find(choice => ['type', 'review'].includes(choice.value));
+        assert.equal((await post('/preference', { id: event.id, answer: 'invalid' })).status, 400);
+        assert.equal((await post('/preference', { id: event.id, answer: answer.value })).status, 204);
+      }
       if (event.type === 'approval') {
         assert.equal(event.args.directory, 'Confidential');
         assert.ok((await inventory(root)).files.includes(event.args.path));
@@ -113,4 +131,25 @@ test('web request flattens first, streams native agent calls and sorts leftovers
     directories: ['Confidential', 'Notes', 'PNG Files'],
   });
   assert.equal(await readFile(join(root, 'Confidential/secret.txt'), 'utf8'), `Key: ${apiKey}`);
+  assert.deepEqual(events.filter(event => event.type === 'preference_resolved').map(event => event.answer), ['type', 'review']);
+  await stop();
+
+  const nextRoot = join(fixture, 'next');
+  await mkdir(nextRoot);
+  await writeFile(join(nextRoot, 'misc'), 'Unclassified document');
+  const nextRunStart = requests.length;
+  const restarted = await startApp();
+  const nextResponse = await fetch(restarted.base + '/organise', {
+    method: 'POST',
+    headers: { Origin: restarted.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ directory: nextRoot }),
+  });
+  const nextEvents = (await nextResponse.text()).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(nextEvents.at(-1).type, 'done');
+  assert.ok(!nextEvents.some(event => event.type === 'preference'));
+  const subsequentRequest = requests[nextRunStart];
+  assert.match(subsequentRequest, /Group similar file types together/);
+  assert.match(subsequentRequest, /Put genuinely ambiguous files in Needs Review/);
+  assert.doesNotMatch(subsequentRequest, /files__ask_preference/);
+  assert.deepEqual((await inventory(nextRoot)).files, ['Needs Review/misc']);
 });

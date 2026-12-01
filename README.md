@@ -25,5 +25,12 @@ Each move into `Confidential/` requires its own approval in the activity panel.
 Declining, disconnecting, or letting the prompt expire leaves the file in place
 after flattening.
 
+When more than one filing scheme fits, the agent can ask up to two
+multiple-choice questions before moving files. Your answers persist across
+runs and app restarts in `~/.local/state/openworker-organizer/preferences.json`.
+Set `ORGANIZER_STATE_DIR` to use a different local state directory. After
+you answer, later runs apply your saved choices and use defaults for any
+remaining ambiguity. Confidential moves still require individual approval.
+
 Run `npm test` for filesystem unit tests and `npm run test:e2e` for the HTTP,
 native harness and tool-stream integration with a deterministic model fixture.
