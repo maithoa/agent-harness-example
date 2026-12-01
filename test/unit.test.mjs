@@ -4,6 +4,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileOperations, flatten, inventory } from '../files.mjs';
+import { loadPreferences, preferenceInstructions, savePreferences } from '../preferences.mjs';
+
+test('preference memory persists recognized choices and supplies defaults for missing answers', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'organizer-unit-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, 'preferences.json');
+  assert.deepEqual(await loadPreferences(file), {});
+  await savePreferences(file, { grouping: 'type', mixed: 'invalid' });
+  const preferences = await loadPreferences(file);
+  assert.deepEqual(preferences, { grouping: 'type' });
+  assert.match(preferenceInstructions(preferences), /file types together/);
+  assert.match(preferenceInstructions(preferences), /closest existing folder/);
+});
 
 test('flatten preserves duplicate files and removes empty directories bottom-up', async t => {
   const root = await mkdtemp(join(tmpdir(), 'organizer-unit-'));
@@ -52,4 +65,17 @@ test('protected names are blocked, matching keys are redacted, and scans cover t
   assert.equal(result.confidential, true);
   assert.equal(result.preview.length, 4096);
   assert.ok(!result.preview.includes(token));
+});
+
+test('cancellation before a confidential move leaves the source in place', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'organizer-unit-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'private.pem'), 'fixture');
+  const controller = new AbortController();
+  const tools = fileOperations(root, async () => {
+    controller.abort();
+    return true;
+  }, controller.signal);
+  await assert.rejects(tools.move_file({ path: 'private.pem', directory: 'Confidential' }), { name: 'AbortError' });
+  assert.deepEqual(await inventory(root), { files: ['private.pem'], directories: [] });
 });

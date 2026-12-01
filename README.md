@@ -11,8 +11,9 @@ directories, flattens the tree, and streams the model's categorisation tool
 calls. Leftover root files go into extension-based folders. Duplicate names
 receive numeric suffixes. The move implementation requires hard-link support
 and a single filesystem. Keep other writers out of the selected directory
-during a run. Reopening the browser after a disconnect allows a new run once
-the current run finishes.
+during a run. Closing the tab cancels its run. Reopen the app and click
+**Organise** to restart from the directory's current contents. A restart waits
+for any in-flight file operation to finish. Completed moves stay on disk.
 
 The configured model receives filenames and sanitized previews. Reads of
 `.env`, `.key`, and `.pem` files are blocked. The app scans other files for common
@@ -24,6 +25,13 @@ OpenAI. Use a local model endpoint to process previews locally.
 Each move into `Confidential/` requires its own approval in the activity panel.
 Declining, disconnecting, or letting the prompt expire leaves the file in place
 after flattening.
+
+When more than one filing scheme fits, the agent can ask up to two
+multiple-choice questions before moving files. Your answers persist across
+runs and app restarts in `~/.local/state/openworker-organizer/preferences.json`.
+Set `ORGANIZER_STATE_DIR` to use a different local state directory. After
+you answer, later runs apply your saved choices and use defaults for any
+remaining ambiguity. Confidential moves still require individual approval.
 
 Run `npm test` for filesystem unit tests and `npm run test:e2e` for the HTTP,
 native harness and tool-stream integration with a deterministic model fixture.
