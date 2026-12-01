@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>File Organiser</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; background: #f5f4ee; color: #23322a; font: 16px system-ui, sans-serif }
+    main { max-width: 720px; margin: 8vh auto; padding: 24px }
+    h1 { font: 600 clamp(2.5rem, 8vw, 4.5rem) Georgia, serif; margin: 0 0 20px; letter-spacing: -.05em }
+    p { line-height: 1.55 }
+    form, section { background: white; border: 1px solid #d6d9cf; border-radius: 16px; padding: 24px; margin: 24px 0 }
+    label { display: block; font-weight: 650; margin-bottom: 8px }
+    .controls { display: flex; flex-wrap: wrap; gap: 12px }
+    input, button { font: inherit; border-radius: 8px; padding: 12px }
+    input { flex: 1 1 220px; min-width: 0; border: 1px solid #88978c }
+    button { border: 0; background: #244a37; color: white; font-weight: 650; cursor: pointer }
+    button:disabled { opacity: .6; cursor: wait }
+    small { display: block; margin-top: 12px }
+    h2 { margin: 0; font-size: 1.1rem }
+    ol { padding-left: 24px; overflow-wrap: anywhere }
+    li { padding: 8px 0; border-bottom: 1px solid #e8ebe5 }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>File Organiser</h1>
+    <p>Move files to the selected directory, remove its empty subfolders, then sort the files into new folders.</p>
+    <form>
+      <label for="directory">Directory</label>
+      <div class="controls">
+        <input id="directory" name="directory" value="Downloads/" required spellcheck="false">
+        <button>Organise</button>
+      </div>
+      <small>Enter an absolute path or a path relative to your home directory.</small>
+    </form>
+    <section hidden>
+      <h2>Activity</h2>
+      <p role="status"></p>
+      <ol aria-label="Tool calls"></ol>
+    </section>
+  </main>
+  <script type="module">
+    const form = document.querySelector('form');
+    const button = form.querySelector('button');
+    const activity = document.querySelector('section');
+    const status = document.querySelector('[role=status]');
+    const list = document.querySelector('ol');
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      button.disabled = true;
+      activity.hidden = false;
+      list.replaceChildren();
+      status.textContent = 'Starting…';
+      try {
+        const directory = form.elements.directory.value;
+        const response = await fetch('/organise', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ directory }),
+        });
+        if (!response.headers.get('Content-Type')?.includes('application/x-ndjson')) {
+          throw new Error(await response.text() || 'The server rejected the request.');
+        }
+        let buffer = '';
+        let finished = false;
+        for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+          buffer += chunk;
+          const lines = buffer.split('\n');
+          buffer = lines.pop();
+          for (const line of lines) {
+            const entry = JSON.parse(line);
+            if (entry.type === 'tool') {
+              const item = document.createElement('li');
+              item.textContent = [entry.name, entry.args && JSON.stringify(entry.args)].filter(Boolean).join(' ');
+              list.append(item);
+            } else {
+              status.textContent = entry.message;
+              finished = ['done', 'error'].includes(entry.type);
+            }
+          }
+        }
+        if (!finished) throw new Error('Connection closed before the result arrived.');
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
