@@ -21,6 +21,7 @@
     h2 { margin: 0; font-size: 1.1rem }
     ol { padding-left: 24px; overflow-wrap: anywhere }
     li { padding: 8px 0; border-bottom: 1px solid #e8ebe5 }
+    .approval { border: 1px solid #88978c; border-radius: 8px; padding: 12px; margin: 12px 0; overflow-wrap: anywhere }
   </style>
 </head>
 <body>
@@ -38,6 +39,7 @@
     <section hidden>
       <h2>Activity</h2>
       <p role="status"></p>
+      <div id="approvals" aria-live="polite"></div>
       <ol aria-label="Tool calls"></ol>
     </section>
   </main>
@@ -47,11 +49,47 @@
     const activity = document.querySelector('section');
     const status = document.querySelector('[role=status]');
     const list = document.querySelector('ol');
+    const approvals = document.querySelector('#approvals');
+    const cards = new Map();
+
+    function showApproval({ id, args }) {
+      const card = document.createElement('div');
+      card.className = 'approval';
+      const prompt = document.createElement('p');
+      prompt.textContent = `Allow moving “${args.path}” into ${args.directory}/?`;
+      const controls = document.createElement('div');
+      controls.className = 'controls';
+      for (const [label, allowed] of [['Approve move', true], ['Leave in place', false]]) {
+        const choice = document.createElement('button');
+        choice.textContent = label;
+        choice.addEventListener('click', async () => {
+          for (const button of controls.children) button.disabled = true;
+          try {
+            const response = await fetch('/approval', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id, allowed }),
+            });
+            if (!response.ok) throw new Error('The approval is no longer available.');
+          } catch (error) {
+            status.textContent = error.message;
+            for (const button of controls.children) button.disabled = false;
+          }
+        });
+        controls.append(choice);
+      }
+      card.append(prompt, controls);
+      approvals.append(card);
+      cards.set(id, { prompt, controls });
+    }
+
     form.addEventListener('submit', async event => {
       event.preventDefault();
       button.disabled = true;
       activity.hidden = false;
       list.replaceChildren();
+      approvals.replaceChildren();
+      cards.clear();
       status.textContent = 'Starting…';
       try {
         const directory = form.elements.directory.value;
@@ -75,6 +113,13 @@
               const item = document.createElement('li');
               item.textContent = [entry.name, entry.args && JSON.stringify(entry.args)].filter(Boolean).join(' ');
               list.append(item);
+            } else if (entry.type === 'approval') {
+              showApproval(entry);
+            } else if (entry.type === 'approval_resolved') {
+              const { prompt, controls } = cards.get(entry.id);
+              prompt.append(entry.allowed ? ' Approved.' : ' Left in place.');
+              controls.remove();
+              cards.delete(entry.id);
             } else {
               status.textContent = entry.message;
               finished = ['done', 'error'].includes(entry.type);
@@ -85,6 +130,8 @@
       } catch (error) {
         status.textContent = error.message;
       } finally {
+        for (const { controls } of cards.values()) controls.remove();
+        cards.clear();
         button.disabled = false;
       }
     });

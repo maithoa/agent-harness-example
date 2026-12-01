@@ -14,9 +14,16 @@ and a single filesystem. Keep other writers out of the selected directory
 during a run. Reopening the browser after a disconnect allows a new run once
 the current run finishes.
 
-The configured model receives file names and any text previews it requests.
-With OpenAI configured, that information is sent to OpenAI. Use a local model
-endpoint to process previews locally.
+The configured model receives filenames and sanitized previews. Reads of
+`.env`, `.key`, and `.pem` files are blocked. The app scans other files for common
+API key formats and credential assignments, flags matches, and redacts them
+before returning a preview. Detection is pattern-based and can miss unrecognized
+formats. With OpenAI configured, filenames and sanitized previews are sent to
+OpenAI. Use a local model endpoint to process previews locally.
+
+Each move into `Confidential/` requires its own approval in the activity panel.
+Declining, disconnecting, or letting the prompt expire leaves the file in place
+after flattening.
 
 Run `npm test` for filesystem unit tests and `npm run test:e2e` for the HTTP,
 native harness and tool-stream integration with a deterministic model fixture.

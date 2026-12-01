@@ -1,7 +1,7 @@
-import { constants } from 'node:fs';
-import { lstat, open, readdir, mkdir, link, unlink, rmdir, realpath } from 'node:fs/promises';
+import { lstat, readdir, mkdir, link, unlink, rmdir, realpath } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
+import { blocksRead, inspectFile } from './confidential.mjs';
 
 const separators = sep === '\\' ? /[\\/]/ : /\//;
 
@@ -81,27 +81,17 @@ async function createDirectory(root, path) {
   return confined(root, path, 'directory');
 }
 
-export function fileOperations(root) {
+export function fileOperations(root, approve = async () => false) {
+  const denied = new Set();
   return {
     list_directory: async ({ path }) => {
       const entries = await readdir(await confined(root, path, 'directory'), { withFileTypes: true });
       return entries.map(entry => ({ name: entry.name, type: entry.isDirectory() ? 'directory' : entry.isFile() ? 'file' : 'other' }));
     },
     read_file: async ({ path }) => {
-      const handle = await open(await confined(root, path, 'file'), constants.O_RDONLY | constants.O_NOFOLLOW);
-      try {
-        const buffer = Buffer.alloc(4096);
-        const { bytesRead } = await handle.read(buffer);
-        const sample = buffer.subarray(0, bytesRead);
-        if (sample.includes(0)) return { binary: true };
-        try {
-          return { preview: new TextDecoder('utf-8', { fatal: true }).decode(sample, { stream: bytesRead === buffer.length }) };
-        } catch {
-          return { binary: true };
-        }
-      } finally {
-        await handle.close();
-      }
+      const source = await confined(root, path, 'file');
+      if (blocksRead(source)) return { confidential: true, error: 'Reading this filename is blocked.' };
+      return inspectFile(source, true);
     },
     create_directory: async ({ path }) => { await createDirectory(root, path); return { path }; },
     remove_directory: async ({ path }) => {
@@ -112,9 +102,20 @@ export function fileOperations(root) {
     move_file: async ({ path, directory }) => {
       if (directory === '.') throw new Error('Choose an existing subdirectory.');
       const source = await confined(root, path, 'file');
-      const target = await confined(root, directory, 'directory');
+      if (denied.has(source)) return { path, denied: true };
+      const { confidential } = await inspectFile(source);
+      const destination = confidential ? 'Confidential' : directory;
+      const protectedMove = destination.split(separators)[0].toLowerCase() === 'confidential';
+      if (dirname(source) === join(root, destination)) return { path, confidential };
+      if (protectedMove && !await approve({ path, directory: destination })) {
+        denied.add(source);
+        return { path, confidential, denied: true };
+      }
+      const target = confidential
+        ? await createDirectory(root, destination)
+        : await confined(root, destination, 'directory');
       if (dirname(source) === target) return { path };
-      return { path: relative(root, await moveUnique(source, target)) };
+      return { path: relative(root, await moveUnique(source, target)), confidential };
     },
   };
 }
